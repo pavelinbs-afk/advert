@@ -117,7 +117,7 @@ public class AdvertPlugin : BasePlugin
         PrintBanner("Полезные команды");
         Server.PrintToChatAll($" {ChatColors.Green}!ws {ChatColors.Grey}— выбор скинов оружия{ChatColors.Default}");
         Server.PrintToChatAll($" {ChatColors.Green}!vip {ChatColors.Grey}— меню привилегий{ChatColors.Default}");
-        Server.PrintToChatAll($" {ChatColors.Green}!kill {ChatColors.Grey}— самоубийство{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Green}!kill !suicide {ChatColors.Grey}— самоубийство{ChatColors.Default}");
         Server.PrintToChatAll($" {ChatColors.Green}!rs {ChatColors.Grey}— сброс личного счёта{ChatColors.Default}");
         PrintFooter();
     }
