@@ -134,7 +134,7 @@ public class AdvertPlugin : BasePlugin
     private void ShowVipSkinsMessage()
     {
         PrintBanner("VIP — Скины оружия");
-        Server.PrintToChatAll($" {ChatColors.Default}Скины доступны с привилегии {ChatColors.Blue}Standart{ChatColors.Default}.");
+        Server.PrintToChatAll($" {ChatColors.Default}Скины без ограничений доступны с привилегии {ChatColors.Blue}Standart{ChatColors.Default}.");
         Server.PrintToChatAll($" {ChatColors.Default}Статус от {ChatColors.Red}35 ₽{ChatColors.Default} — команда {ChatColors.Green}!ws{ChatColors.Default}");
         Server.PrintToChatAll($" {ChatColors.Yellow}Магазин {ChatColors.Grey}→ {ChatColors.Green}perfecteam.ru/shop{ChatColors.Default}");
         PrintFooter();
