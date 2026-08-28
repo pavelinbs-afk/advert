@@ -10,22 +10,22 @@ public class AdvertPlugin : BasePlugin
 {
     public override string ModuleName => "Advert";
     public override string ModuleAuthor => "cody";
-    public override string ModuleVersion => "1.0.7";
+    public override string ModuleVersion => "1.1.0";
 
     /// <summary>Интервал между соседними сообщениями (сек).</summary>
-    private const float MessageInterval = 210.0f; // 3.5 мин
+    private const float MessageInterval = 210.0f; // 3.5 min
 
     private CounterStrikeSharp.API.Modules.Timers.Timer? _startupTimer;
     private CounterStrikeSharp.API.Modules.Timers.Timer? _rotationTimer;
     private int _messageIndex;
 
-    // Ротация: команды ×2 и thank you ×2 — чаще; модераторы — реже (раз в цикл)
+    // Вся ротация — только в чат.
     private Action[] CreateRotation() =>
     [
-        ShowCommandsMessage,
+        ShowCommandsChatMessage,
         ShowThankYouMessage,
         ShowAdvertMessage,
-        ShowCommandsMessage,
+        ShowRankCommandsChatMessage,
         ShowVipSkinsMessage,
         ShowThankYouMessage,
         ShowVipRoundMessage,
@@ -42,14 +42,13 @@ public class AdvertPlugin : BasePlugin
         var rotation = CreateRotation();
         _messageIndex = 0;
 
-        // Первое сообщение через ~2 мин после старта, дальше — по одному каждые 3.5 мин
         _startupTimer = AddTimer(120.0f, () =>
         {
             ShowNextMessage(rotation);
             _rotationTimer = AddTimer(MessageInterval, () => ShowNextMessage(rotation), TimerFlags.REPEAT);
         });
 
-        Console.WriteLine("[AdvertPlugin] Ротация сообщений запущена (каждые 3.5 мин при онлайне).");
+        Console.WriteLine("[AdvertPlugin] Ротация сообщений запущена (только чат, каждые 3.5 мин при онлайне).");
     }
 
     public override void Unload(bool hotReload)
@@ -68,7 +67,7 @@ public class AdvertPlugin : BasePlugin
     private void ShowNextMessage(Action[] rotation)
     {
         if (GetOnlinePlayers() == 0)
-            return; // пустой сервер — ждём, индекс не двигаем
+            return;
 
         rotation[_messageIndex]();
         _messageIndex = (_messageIndex + 1) % rotation.Length;
@@ -84,6 +83,27 @@ public class AdvertPlugin : BasePlugin
     private static void PrintFooter()
     {
         Server.PrintToChatAll($" {ChatColors.Gold}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{ChatColors.Default}");
+    }
+
+    private void ShowCommandsChatMessage()
+    {
+        PrintBanner("Полезные команды");
+        Server.PrintToChatAll($" {ChatColors.Green}!ws {ChatColors.Grey}— выбор скинов оружия{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Green}!vip {ChatColors.Grey}— меню привилегий{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Green}!kill !suicide {ChatColors.Grey}— самоубийство{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Green}!rs {ChatColors.Grey}— сброс личного счёта {ChatColors.Default}");
+        PrintFooter();
+    }
+
+    private void ShowRankCommandsChatMessage()
+    {
+        PrintBanner("Команды рангов");
+        Server.PrintToChatAll($" {ChatColors.Green}!rank {ChatColors.Grey}— статистика в чате{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Green}!lvl {ChatColors.Grey}— меню рангов{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Green}!session {ChatColors.Grey}— меню сессии{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Green}!top {ChatColors.Grey}— топ по опыту{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Green}!toptime {ChatColors.Grey}— топ по времени{ChatColors.Default}");
+        PrintFooter();
     }
 
     private void ShowAdvertMessage()
@@ -109,16 +129,6 @@ public class AdvertPlugin : BasePlugin
         Server.PrintToChatAll($" {ChatColors.Default}Ищем {ChatColors.Gold}активных{ChatColors.Default} игроков, знающих правила");
         Server.PrintToChatAll($" {ChatColors.Default}и готовых помогать следить за порядком на серверах.");
         Server.PrintToChatAll($" {ChatColors.Yellow}Заявка {ChatColors.Grey}→ {ChatColors.Green}perfecteam.ru/my-request{ChatColors.Default}");
-        PrintFooter();
-    }
-
-    private void ShowCommandsMessage()
-    {
-        PrintBanner("Полезные команды");
-        Server.PrintToChatAll($" {ChatColors.Green}!ws {ChatColors.Grey}— выбор скинов оружия{ChatColors.Default}");
-        Server.PrintToChatAll($" {ChatColors.Green}!vip {ChatColors.Grey}— меню привилегий{ChatColors.Default}");
-        Server.PrintToChatAll($" {ChatColors.Green}!kill !suicide {ChatColors.Grey}— самоубийство{ChatColors.Default}");
-        Server.PrintToChatAll($" {ChatColors.Green}!rs {ChatColors.Grey}— сброс личного счёта{ChatColors.Default}");
         PrintFooter();
     }
 
