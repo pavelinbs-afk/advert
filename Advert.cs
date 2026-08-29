@@ -10,10 +10,22 @@ public class AdvertPlugin : BasePlugin
 {
     public override string ModuleName => "Advert";
     public override string ModuleAuthor => "cody";
-    public override string ModuleVersion => "1.1.0";
+    public override string ModuleVersion => "1.1.2";
 
-    /// <summary>Интервал между соседними сообщениями (сек).</summary>
-    private const float MessageInterval = 210.0f; // 3.5 min
+    private const int LowOnlineThreshold = 5;
+    private const int MediumOnlineThreshold = 15;
+
+    /// <summary>Первый показ после загрузки (сек). Фиксированный — в Load() игровые API ещё недоступны.</summary>
+    private const float StartupDelay = 90.0f;
+
+    /// <summary>Интервал между сообщениями при малом онлайне (1–5 игроков).</summary>
+    private const float IntervalLowOnline = 90.0f;
+
+    /// <summary>Интервал при среднем онлайне (6–15 игроков).</summary>
+    private const float IntervalMediumOnline = 120.0f;
+
+    /// <summary>Интервал при большом онлайне (16+ игроков).</summary>
+    private const float IntervalHighOnline = 150.0f;
 
     private CounterStrikeSharp.API.Modules.Timers.Timer? _startupTimer;
     private CounterStrikeSharp.API.Modules.Timers.Timer? _rotationTimer;
@@ -42,13 +54,13 @@ public class AdvertPlugin : BasePlugin
         var rotation = CreateRotation();
         _messageIndex = 0;
 
-        _startupTimer = AddTimer(120.0f, () =>
+        _startupTimer = AddTimer(StartupDelay, () =>
         {
             ShowNextMessage(rotation);
-            _rotationTimer = AddTimer(MessageInterval, () => ShowNextMessage(rotation), TimerFlags.REPEAT);
+            ScheduleNextMessage(rotation);
         });
 
-        Console.WriteLine("[AdvertPlugin] Ротация сообщений запущена (только чат, каждые 3.5 мин при онлайне).");
+        Console.WriteLine("[AdvertPlugin] Ротация сообщений запущена (интервал зависит от онлайна: 1.5–2.5 мин).");
     }
 
     public override void Unload(bool hotReload)
@@ -61,7 +73,34 @@ public class AdvertPlugin : BasePlugin
 
     private static int GetOnlinePlayers()
     {
-        return Utilities.GetPlayers().Count(p => p is { IsValid: true, IsBot: false });
+        try
+        {
+            return Utilities.GetPlayers().Count(p => p is { IsValid: true, IsBot: false });
+        }
+        catch (NativeException)
+        {
+            return 0;
+        }
+    }
+
+    private static float GetMessageInterval()
+    {
+        var online = GetOnlinePlayers();
+        if (online <= LowOnlineThreshold)
+            return IntervalLowOnline;
+        if (online <= MediumOnlineThreshold)
+            return IntervalMediumOnline;
+        return IntervalHighOnline;
+    }
+
+    private void ScheduleNextMessage(Action[] rotation)
+    {
+        _rotationTimer?.Kill();
+        _rotationTimer = AddTimer(GetMessageInterval(), () =>
+        {
+            ShowNextMessage(rotation);
+            ScheduleNextMessage(rotation);
+        });
     }
 
     private void ShowNextMessage(Action[] rotation)
