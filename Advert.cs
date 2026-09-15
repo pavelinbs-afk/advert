@@ -2,17 +2,16 @@
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Commands;
-using CounterStrikeSharp.API.Modules.Menu;
 using CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API.Modules.Utils;
 
 namespace AdvertPlugin;
 
-public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
+public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenuApi
 {
     public override string ModuleName => "Advert";
-    public override string ModuleAuthor => "cody";
-    public override string ModuleVersion => "1.3.0";
+    public override string ModuleAuthor => "cody & pRfect";
+    public override string ModuleVersion => "1.5.2";
 
     public AdvertConfig Config { get; set; } = new();
 
@@ -36,6 +35,17 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
     private Action[] _rotation = [];
     private int _messageIndex;
 
+    private AdvertMenuUi _menuUi = null!;
+    private AdminMenuBridge _adminMenu = null!;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+        PropertyNameCaseInsensitive = true
+    };
+
     public void OnConfigParsed(AdvertConfig config)
     {
         Config = config;
@@ -45,12 +55,20 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
 
     public override void Load(bool hotReload)
     {
-        AddCommand("css_advert", "Показать рекламу соцсетей", OnAdvertCommand);
+        _menuUi = new AdvertMenuUi(this);
+        _adminMenu = new AdminMenuBridge(this);
+        _menuUi.Init();
+
+        AddCommand("css_advert", "Меню управления рекламой (разработчики) / соцсети", OnAdvertCommand);
         AddCommand("css_rekl", "Показать благодарность игрокам", OnThankCommand);
         AddCommand("css_moders", "Объявить о наборе модераторов", OnModersCommand);
         AddCommand("css_kill", "Убить себя", OnKillCommand);
         AddCommand("css_advert_reload", "Перезагрузить конфиг рекламы", OnReloadConfigCommand);
-        AddCommand("css_advertmenu", "Меню управления рекламой (только разработчики)", OnAdvertMenuCommand);
+
+        // Меню: !1–!9 — say Pre (надёжнее OnPlayerChat) + listener как запасной путь
+        AddCommandListener("say", OnSayAdvertMenuDigit, HookMode.Pre);
+        AddCommandListener("say_team", OnSayAdvertMenuDigit, HookMode.Pre);
+        RegisterListener<Listeners.OnPlayerChat>(OnPlayerChatMenuDigit);
 
         RebuildRotation();
         _messageIndex = 0;
@@ -61,7 +79,13 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
             ScheduleNextMessage();
         });
 
-        Console.WriteLine("[AdvertPlugin] Ротация сообщений запущена (интервал зависит от онлайна: 1.5–2.5 мин).");
+        Console.WriteLine("[AdvertPlugin] Ротация сообщений запущена. Тип меню — из MenuSelector (!menu).");
+    }
+
+    public override void OnAllPluginsLoaded(bool hotReload)
+    {
+        _adminMenu.TryRegister();
+        AddTimer(3.0f, () => _adminMenu.TryRegister());
     }
 
     public override void Unload(bool hotReload)
@@ -70,11 +94,84 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
         _rotationTimer?.Kill();
         _startupTimer = null;
         _rotationTimer = null;
+        _menuUi.Shutdown();
+    }
+
+    public void OpenAdvertMenu(CCSPlayerController player)
+        => OpenAdvertDevMenuPublic(player, fromMainMenu: true);
+
+    /// <summary>Открыть меню (для AdminPlugin / capability advert:menu).</summary>
+    public void OpenAdvertDevMenuPublic(CCSPlayerController player, bool fromMainMenu = false)
+    {
+        if (!DeveloperAccess.IsDeveloper(player, out var reason))
+        {
+            Console.WriteLine($"[AdvertPlugin] Открыть меню отказано: {reason}");
+            return;
+        }
+
+        OpenAdvertDevMenu(player, fromMainMenu);
+    }
+
+    private HookResult OnSayAdvertMenuDigit(CCSPlayerController? player, CommandInfo info)
+    {
+        if (player is not { IsValid: true } || player.IsBot)
+            return HookResult.Continue;
+
+        string? text = GetSayArgumentText(info);
+        if (string.IsNullOrWhiteSpace(text))
+            return HookResult.Continue;
+
+        return _menuUi.TryHandleChatDigit(player, text.Trim())
+            ? HookResult.Stop
+            : HookResult.Continue;
+    }
+
+    private void OnPlayerChatMenuDigit(CCSPlayerController? player, string message, bool _)
+    {
+        if (player is not { IsValid: true } || string.IsNullOrWhiteSpace(message))
+            return;
+
+        _menuUi.TryHandleChatDigit(player, message);
+    }
+
+    private static string? GetSayArgumentText(CommandInfo info)
+    {
+        try
+        {
+            string argString = (info.ArgString ?? string.Empty).Trim().Trim('"').Trim();
+            if (!string.IsNullOrWhiteSpace(argString))
+                return argString;
+        }
+        catch
+        {
+            // ignore
+        }
+
+        if (info.ArgCount < 2)
+            return null;
+
+        string s = info.GetArg(1);
+        if (s.Length >= 2 && s[0] == '"' && s[^1] == '"')
+            s = s.Substring(1, s.Length - 2);
+
+        return s;
     }
 
     private string GetConfigFilePath()
     {
-        return Path.Combine(
+        var primary = Path.Combine(
+            Server.GameDirectory,
+            "addons",
+            "counterstrikesharp",
+            "configs",
+            "plugins",
+            "Advert",
+            "Advert.json");
+
+        if (File.Exists(primary))
+            return primary;
+
+        var fallback = Path.Combine(
             Server.GameDirectory,
             "csgo",
             "addons",
@@ -83,6 +180,8 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
             "plugins",
             "Advert",
             "Advert.json");
+
+        return File.Exists(fallback) ? fallback : primary;
     }
 
     private void RebuildRotation()
@@ -127,7 +226,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        var json = JsonSerializer.Serialize(Config, new JsonSerializerOptions { WriteIndented = true });
+        var json = JsonSerializer.Serialize(Config, JsonOptions);
         File.WriteAllText(path, json);
     }
 
@@ -143,8 +242,8 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
 
         try
         {
-            var json = File.ReadAllText(path);
-            var config = JsonSerializer.Deserialize<AdvertConfig>(json);
+            var json = File.ReadAllText(path).TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+            var config = JsonSerializer.Deserialize<AdvertConfig>(json, JsonOptions);
             if (config == null)
             {
                 error = "Не удалось разобрать конфиг.";
@@ -202,66 +301,64 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
         _messageIndex = (_messageIndex + 1) % _rotation.Length;
     }
 
-    private void OpenAdvertDevMenu(CCSPlayerController player)
+    private void OpenAdvertDevMenu(CCSPlayerController player, bool fromMainMenu = false)
     {
-        var menu = new CenterHtmlMenu($"Advert · активных: {_rotation.Length}", this)
+        var items = new List<(string Label, Action<CCSPlayerController> OnSelect)>
         {
-            PostSelectAction = PostSelectAction.Close
+            ToggleItem("Полезные команды", () => Config.Commands, v => Config.Commands = v, fromMainMenu),
+            ToggleItem("Команды рангов", () => Config.RankCommands, v => Config.RankCommands = v, fromMainMenu),
+            ToggleItem("Соцсети", () => Config.Socials, v => Config.Socials = v, fromMainMenu),
+            ToggleItem("Благодарность", () => Config.ThankYou, v => Config.ThankYou = v, fromMainMenu),
+            ToggleItem("VIP — скины", () => Config.VipSkins, v => Config.VipSkins = v, fromMainMenu),
+            ToggleItem("VIP — раунды", () => Config.VipRounds, v => Config.VipRounds = v, fromMainMenu),
+            ToggleItem("Набор модераторов", () => Config.Moders, v => Config.Moders = v, fromMainMenu),
+            (
+                "Перезагрузить из файла",
+                p =>
+                {
+                    if (!DeveloperAccess.IsDeveloper(p))
+                        return;
+
+                    if (TryReloadConfigFromDisk(out var error))
+                        p.PrintToChat($" {ChatColors.Green}[Advert]{ChatColors.Default} Конфиг перезагружен. Активных: {_rotation.Length}");
+                    else
+                        p.PrintToChat($" {ChatColors.Red}[Advert]{ChatColors.Default} Ошибка: {error}");
+
+                    OpenAdvertDevMenu(p, fromMainMenu);
+                }
+            )
         };
 
-        AddToggleOption(menu, "Полезные команды", () => Config.Commands, v => Config.Commands = v);
-        AddToggleOption(menu, "Команды рангов", () => Config.RankCommands, v => Config.RankCommands = v);
-        AddToggleOption(menu, "Соцсети", () => Config.Socials, v => Config.Socials = v);
-        AddToggleOption(menu, "Благодарность", () => Config.ThankYou, v => Config.ThankYou = v);
-        AddToggleOption(menu, "VIP — скины", () => Config.VipSkins, v => Config.VipSkins = v);
-        AddToggleOption(menu, "VIP — раунды", () => Config.VipRounds, v => Config.VipRounds = v);
-        AddToggleOption(menu, "Набор модераторов", () => Config.Moders, v => Config.Moders = v);
-
-        menu.AddMenuOption("Перезагрузить из файла", (p, _) =>
-        {
-            if (!DeveloperAccess.IsDeveloper(p))
-                return;
-
-            if (TryReloadConfigFromDisk(out var error))
-            {
-                p.PrintToChat($" {ChatColors.Green}[Advert]{ChatColors.Default} Конфиг перезагружен. Активных: {_rotation.Length}");
-            }
-            else
-            {
-                p.PrintToChat($" {ChatColors.Red}[Advert]{ChatColors.Default} Ошибка: {error}");
-            }
-
-            OpenAdvertDevMenu(p);
-        });
-
-        MenuManager.OpenCenterHtmlMenu(this, player, menu);
+        _menuUi.Open(player, $"Advert · активных: {_rotation.Length}", items, fromMainMenu);
     }
 
-    private void AddToggleOption(
-        CenterHtmlMenu menu,
+    private (string Label, Action<CCSPlayerController> OnSelect) ToggleItem(
         string title,
         Func<bool> getter,
-        Action<bool> setter)
+        Action<bool> setter,
+        bool fromMainMenu)
     {
         var enabled = getter();
         var mark = enabled ? "ON" : "OFF";
-        menu.AddMenuOption($"[{mark}] {title}", (player, _) =>
-        {
-            if (!DeveloperAccess.IsDeveloper(player))
+        return (
+            $"[{mark}] {title}",
+            player =>
             {
-                player.PrintToChat($" {ChatColors.Red}[Advert]{ChatColors.Default} Нет доступа.");
-                return;
-            }
+                if (!DeveloperAccess.IsDeveloper(player))
+                {
+                    player.PrintToChat($" {ChatColors.Red}[Advert]{ChatColors.Default} Нет доступа.");
+                    return;
+                }
 
-            var next = !getter();
-            setter(next);
-            RebuildRotation();
-            SaveConfigToDisk();
+                var next = !getter();
+                setter(next);
+                RebuildRotation();
+                SaveConfigToDisk();
 
-            var state = next ? "включено" : "выключено";
-            player.PrintToChat($" {ChatColors.Green}[Advert]{ChatColors.Default} {title}: {state}");
-            OpenAdvertDevMenu(player);
-        });
+                var state = next ? "включено" : "выключено";
+                player.PrintToChat($" {ChatColors.Green}[Advert]{ChatColors.Default} {title}: {state}");
+                OpenAdvertDevMenu(player, fromMainMenu);
+            });
     }
 
     private static void PrintBanner(string title)
@@ -351,6 +448,20 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
 
     private void OnAdvertCommand(CCSPlayerController? player, CommandInfo command)
     {
+        if (player is not { IsValid: true })
+        {
+            ShowAdvertMessage();
+            return;
+        }
+
+        if (DeveloperAccess.IsDeveloper(player, out var reason))
+        {
+            OpenAdvertDevMenu(player, fromMainMenu: false);
+            return;
+        }
+
+        // Диагностика только в консоль сервера — игрокам без доступа просто показываем соцсети.
+        Console.WriteLine($"[AdvertPlugin] !advert без меню: {reason}");
         ShowAdvertMessage();
     }
 
@@ -362,23 +473,6 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
     private void OnModersCommand(CCSPlayerController? player, CommandInfo command)
     {
         ShowModerMessage();
-    }
-
-    private void OnAdvertMenuCommand(CCSPlayerController? player, CommandInfo command)
-    {
-        if (player is not { IsValid: true })
-        {
-            Console.WriteLine("[AdvertPlugin] Меню доступно только игроку в игре. Из консоли используйте css_advert_reload.");
-            return;
-        }
-
-        if (!DeveloperAccess.IsDeveloper(player))
-        {
-            // Без подсказок обычным игрокам/модерам.
-            return;
-        }
-
-        OpenAdvertDevMenu(player);
     }
 
     private void OnReloadConfigCommand(CCSPlayerController? player, CommandInfo command)
