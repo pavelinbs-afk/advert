@@ -1,16 +1,20 @@
-﻿using CounterStrikeSharp.API;
+﻿using System.Text.Json;
+using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Commands;
+using CounterStrikeSharp.API.Modules.Menu;
 using CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API.Modules.Utils;
 
 namespace AdvertPlugin;
 
-public class AdvertPlugin : BasePlugin
+public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>
 {
     public override string ModuleName => "Advert";
     public override string ModuleAuthor => "cody";
-    public override string ModuleVersion => "1.1.2";
+    public override string ModuleVersion => "1.3.0";
+
+    public AdvertConfig Config { get; set; } = new();
 
     private const int LowOnlineThreshold = 5;
     private const int MediumOnlineThreshold = 15;
@@ -29,20 +33,15 @@ public class AdvertPlugin : BasePlugin
 
     private CounterStrikeSharp.API.Modules.Timers.Timer? _startupTimer;
     private CounterStrikeSharp.API.Modules.Timers.Timer? _rotationTimer;
+    private Action[] _rotation = [];
     private int _messageIndex;
 
-    // Вся ротация — только в чат.
-    private Action[] CreateRotation() =>
-    [
-        ShowCommandsChatMessage,
-        ShowThankYouMessage,
-        ShowAdvertMessage,
-        ShowRankCommandsChatMessage,
-        ShowVipSkinsMessage,
-        ShowThankYouMessage,
-        ShowVipRoundMessage,
-        ShowModerMessage
-    ];
+    public void OnConfigParsed(AdvertConfig config)
+    {
+        Config = config;
+        RebuildRotation();
+        Console.WriteLine($"[AdvertPlugin] Конфиг загружен. Активных сообщений в ротации: {_rotation.Length}");
+    }
 
     public override void Load(bool hotReload)
     {
@@ -50,14 +49,16 @@ public class AdvertPlugin : BasePlugin
         AddCommand("css_rekl", "Показать благодарность игрокам", OnThankCommand);
         AddCommand("css_moders", "Объявить о наборе модераторов", OnModersCommand);
         AddCommand("css_kill", "Убить себя", OnKillCommand);
+        AddCommand("css_advert_reload", "Перезагрузить конфиг рекламы", OnReloadConfigCommand);
+        AddCommand("css_advertmenu", "Меню управления рекламой (только разработчики)", OnAdvertMenuCommand);
 
-        var rotation = CreateRotation();
+        RebuildRotation();
         _messageIndex = 0;
 
         _startupTimer = AddTimer(StartupDelay, () =>
         {
-            ShowNextMessage(rotation);
-            ScheduleNextMessage(rotation);
+            ShowNextMessage();
+            ScheduleNextMessage();
         });
 
         Console.WriteLine("[AdvertPlugin] Ротация сообщений запущена (интервал зависит от онлайна: 1.5–2.5 мин).");
@@ -69,6 +70,95 @@ public class AdvertPlugin : BasePlugin
         _rotationTimer?.Kill();
         _startupTimer = null;
         _rotationTimer = null;
+    }
+
+    private string GetConfigFilePath()
+    {
+        return Path.Combine(
+            Server.GameDirectory,
+            "csgo",
+            "addons",
+            "counterstrikesharp",
+            "configs",
+            "plugins",
+            "Advert",
+            "Advert.json");
+    }
+
+    private void RebuildRotation()
+    {
+        var list = new List<Action>();
+
+        if (Config.Commands)
+            list.Add(ShowCommandsChatMessage);
+
+        if (Config.ThankYou)
+            list.Add(ShowThankYouMessage);
+
+        if (Config.Socials)
+            list.Add(ShowAdvertMessage);
+
+        if (Config.RankCommands)
+            list.Add(ShowRankCommandsChatMessage);
+
+        if (Config.VipSkins)
+            list.Add(ShowVipSkinsMessage);
+
+        if (Config.ThankYou)
+            list.Add(ShowThankYouMessage);
+
+        if (Config.VipRounds)
+            list.Add(ShowVipRoundMessage);
+
+        if (Config.Moders)
+            list.Add(ShowModerMessage);
+
+        _rotation = list.ToArray();
+        if (_rotation.Length > 0)
+            _messageIndex %= _rotation.Length;
+        else
+            _messageIndex = 0;
+    }
+
+    private void SaveConfigToDisk()
+    {
+        var path = GetConfigFilePath();
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        var json = JsonSerializer.Serialize(Config, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(path, json);
+    }
+
+    private bool TryReloadConfigFromDisk(out string error)
+    {
+        error = string.Empty;
+        var path = GetConfigFilePath();
+        if (!File.Exists(path))
+        {
+            error = $"Конфиг не найден: {path}";
+            return false;
+        }
+
+        try
+        {
+            var json = File.ReadAllText(path);
+            var config = JsonSerializer.Deserialize<AdvertConfig>(json);
+            if (config == null)
+            {
+                error = "Не удалось разобрать конфиг.";
+                return false;
+            }
+
+            OnConfigParsed(config);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
     }
 
     private static int GetOnlinePlayers()
@@ -93,23 +183,85 @@ public class AdvertPlugin : BasePlugin
         return IntervalHighOnline;
     }
 
-    private void ScheduleNextMessage(Action[] rotation)
+    private void ScheduleNextMessage()
     {
         _rotationTimer?.Kill();
         _rotationTimer = AddTimer(GetMessageInterval(), () =>
         {
-            ShowNextMessage(rotation);
-            ScheduleNextMessage(rotation);
+            ShowNextMessage();
+            ScheduleNextMessage();
         });
     }
 
-    private void ShowNextMessage(Action[] rotation)
+    private void ShowNextMessage()
     {
-        if (GetOnlinePlayers() == 0)
+        if (_rotation.Length == 0 || GetOnlinePlayers() == 0)
             return;
 
-        rotation[_messageIndex]();
-        _messageIndex = (_messageIndex + 1) % rotation.Length;
+        _rotation[_messageIndex]();
+        _messageIndex = (_messageIndex + 1) % _rotation.Length;
+    }
+
+    private void OpenAdvertDevMenu(CCSPlayerController player)
+    {
+        var menu = new CenterHtmlMenu($"Advert · активных: {_rotation.Length}", this)
+        {
+            PostSelectAction = PostSelectAction.Close
+        };
+
+        AddToggleOption(menu, "Полезные команды", () => Config.Commands, v => Config.Commands = v);
+        AddToggleOption(menu, "Команды рангов", () => Config.RankCommands, v => Config.RankCommands = v);
+        AddToggleOption(menu, "Соцсети", () => Config.Socials, v => Config.Socials = v);
+        AddToggleOption(menu, "Благодарность", () => Config.ThankYou, v => Config.ThankYou = v);
+        AddToggleOption(menu, "VIP — скины", () => Config.VipSkins, v => Config.VipSkins = v);
+        AddToggleOption(menu, "VIP — раунды", () => Config.VipRounds, v => Config.VipRounds = v);
+        AddToggleOption(menu, "Набор модераторов", () => Config.Moders, v => Config.Moders = v);
+
+        menu.AddMenuOption("Перезагрузить из файла", (p, _) =>
+        {
+            if (!DeveloperAccess.IsDeveloper(p))
+                return;
+
+            if (TryReloadConfigFromDisk(out var error))
+            {
+                p.PrintToChat($" {ChatColors.Green}[Advert]{ChatColors.Default} Конфиг перезагружен. Активных: {_rotation.Length}");
+            }
+            else
+            {
+                p.PrintToChat($" {ChatColors.Red}[Advert]{ChatColors.Default} Ошибка: {error}");
+            }
+
+            OpenAdvertDevMenu(p);
+        });
+
+        MenuManager.OpenCenterHtmlMenu(this, player, menu);
+    }
+
+    private void AddToggleOption(
+        CenterHtmlMenu menu,
+        string title,
+        Func<bool> getter,
+        Action<bool> setter)
+    {
+        var enabled = getter();
+        var mark = enabled ? "ON" : "OFF";
+        menu.AddMenuOption($"[{mark}] {title}", (player, _) =>
+        {
+            if (!DeveloperAccess.IsDeveloper(player))
+            {
+                player.PrintToChat($" {ChatColors.Red}[Advert]{ChatColors.Default} Нет доступа.");
+                return;
+            }
+
+            var next = !getter();
+            setter(next);
+            RebuildRotation();
+            SaveConfigToDisk();
+
+            var state = next ? "включено" : "выключено";
+            player.PrintToChat($" {ChatColors.Green}[Advert]{ChatColors.Default} {title}: {state}");
+            OpenAdvertDevMenu(player);
+        });
     }
 
     private static void PrintBanner(string title)
@@ -210,5 +362,42 @@ public class AdvertPlugin : BasePlugin
     private void OnModersCommand(CCSPlayerController? player, CommandInfo command)
     {
         ShowModerMessage();
+    }
+
+    private void OnAdvertMenuCommand(CCSPlayerController? player, CommandInfo command)
+    {
+        if (player is not { IsValid: true })
+        {
+            Console.WriteLine("[AdvertPlugin] Меню доступно только игроку в игре. Из консоли используйте css_advert_reload.");
+            return;
+        }
+
+        if (!DeveloperAccess.IsDeveloper(player))
+        {
+            // Без подсказок обычным игрокам/модерам.
+            return;
+        }
+
+        OpenAdvertDevMenu(player);
+    }
+
+    private void OnReloadConfigCommand(CCSPlayerController? player, CommandInfo command)
+    {
+        if (player != null)
+        {
+            if (!DeveloperAccess.IsDeveloper(player))
+                return;
+
+            if (TryReloadConfigFromDisk(out var playerError))
+                command.ReplyToCommand($"[Advert] Конфиг перезагружен. Активных сообщений: {_rotation.Length}");
+            else
+                command.ReplyToCommand($"[Advert] Ошибка: {playerError}");
+            return;
+        }
+
+        if (TryReloadConfigFromDisk(out var error))
+            Console.WriteLine($"[AdvertPlugin] Конфиг перезагружен. Активных сообщений: {_rotation.Length}");
+        else
+            Console.WriteLine($"[AdvertPlugin] {error}");
     }
 }
