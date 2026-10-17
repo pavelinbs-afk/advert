@@ -11,7 +11,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 {
     public override string ModuleName => "Advert";
     public override string ModuleAuthor => "cody & pRfect";
-    public override string ModuleVersion => "1.5.2";
+    public override string ModuleVersion => "1.5.3";
 
     public AdvertConfig Config { get; set; } = new();
 
@@ -364,7 +364,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
     private static void PrintBanner(string title)
     {
         Server.PrintToChatAll($" {ChatColors.Gold}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{ChatColors.Default}");
-        Server.PrintToChatAll($" {ChatColors.Orange}⚡ {ChatColors.Gold}PerfectTeam {ChatColors.Orange}⚡ {ChatColors.Grey}│ {ChatColors.LightBlue}{title}{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Orange}⚡ {ChatColors.Gold}Perfect Team {ChatColors.Orange}⚡ {ChatColors.Grey}│ {ChatColors.LightBlue}{title}{ChatColors.Default}");
         Server.PrintToChatAll($" {ChatColors.Gold}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{ChatColors.Default}");
     }
 
@@ -406,7 +406,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
     private void ShowThankYouMessage()
     {
         PrintBanner("Спасибо за выбор проекта!");
-        Server.PrintToChatAll($" {ChatColors.Default}Спасибо что выбрали проект {ChatColors.Gold}PerfectTeam{ChatColors.Default}!");
+        Server.PrintToChatAll($" {ChatColors.Default}Спасибо что выбрали проект {ChatColors.Gold}Perfect Team{ChatColors.Default}!");
         Server.PrintToChatAll($" {ChatColors.Grey}Приятной игры и хорошего настроения!{ChatColors.Default}");
         PrintFooter();
     }
