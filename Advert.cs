@@ -1,4 +1,7 @@
-﻿using System.Text.Json;
+﻿using System.Globalization;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Commands;
@@ -11,7 +14,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 {
     public override string ModuleName => "Advert";
     public override string ModuleAuthor => "cody & pRfect";
-    public override string ModuleVersion => "1.5.3";
+    public override string ModuleVersion => "1.6.0";
 
     public AdvertConfig Config { get; set; } = new();
 
@@ -30,13 +33,22 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
     /// <summary>Интервал при большом онлайне (16+ игроков).</summary>
     private const float IntervalHighOnline = 150.0f;
 
+    private const float SalePollMinSeconds = 30.0f;
+    private const float SalePollMaxSeconds = 600.0f;
+
     private CounterStrikeSharp.API.Modules.Timers.Timer? _startupTimer;
     private CounterStrikeSharp.API.Modules.Timers.Timer? _rotationTimer;
+    private CounterStrikeSharp.API.Modules.Timers.Timer? _salePollTimer;
     private Action[] _rotation = [];
     private int _messageIndex;
 
     private AdvertMenuUi _menuUi = null!;
     private AdminMenuBridge _adminMenu = null!;
+
+    private HttpClient? _saleHttp;
+    private readonly object _saleLock = new();
+    private CachedShopSale? _activeSale;
+    private int _saleFetchInFlight;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -46,10 +58,25 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         PropertyNameCaseInsensitive = true
     };
 
+    private static readonly Dictionary<string, string> SaleCategoryLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["all"] = "на всё в магазине",
+        ["vip"] = "на привилегии",
+        ["admin"] = "на админки",
+        ["masks"] = "на маски",
+        ["bags"] = "на рюкзаки",
+        ["models"] = "на модели",
+        ["knives"] = "на ножи",
+        ["weapons"] = "на оружия",
+        ["dances"] = "на танцы"
+    };
+
     public void OnConfigParsed(AdvertConfig config)
     {
         Config = config;
+        EnsureSaleHttpClient();
         RebuildRotation();
+        RestartSalePolling();
         Console.WriteLine($"[AdvertPlugin] Конфиг загружен. Активных сообщений в ротации: {_rotation.Length}");
     }
 
@@ -72,6 +99,8 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 
         RebuildRotation();
         _messageIndex = 0;
+        EnsureSaleHttpClient();
+        RestartSalePolling();
 
         _startupTimer = AddTimer(StartupDelay, () =>
         {
@@ -92,8 +121,12 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
     {
         _startupTimer?.Kill();
         _rotationTimer?.Kill();
+        _salePollTimer?.Kill();
         _startupTimer = null;
         _rotationTimer = null;
+        _salePollTimer = null;
+        _saleHttp?.Dispose();
+        _saleHttp = null;
         _menuUi.Shutdown();
     }
 
@@ -212,6 +245,9 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         if (Config.Moders)
             list.Add(ShowModerMessage);
 
+        if (Config.Discounts && HasActiveSale())
+            list.Add(ShowDiscountMessage);
+
         _rotation = list.ToArray();
         if (_rotation.Length > 0)
             _messageIndex %= _rotation.Length;
@@ -312,6 +348,11 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
             ToggleItem("VIP — скины", () => Config.VipSkins, v => Config.VipSkins = v, fromMainMenu),
             ToggleItem("VIP — раунды", () => Config.VipRounds, v => Config.VipRounds = v, fromMainMenu),
             ToggleItem("Набор модераторов", () => Config.Moders, v => Config.Moders = v, fromMainMenu),
+            ToggleItem("Скидки сайта", () => Config.Discounts, v =>
+            {
+                Config.Discounts = v;
+                RestartSalePolling();
+            }, fromMainMenu),
             (
                 "Перезагрузить из файла",
                 p =>
@@ -346,7 +387,6 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
             {
                 if (!DeveloperAccess.IsDeveloper(player))
                 {
-                    player.PrintToChat($" {ChatColors.Red}[Advert]{ChatColors.Default} Нет доступа.");
                     return;
                 }
 
@@ -438,6 +478,265 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         PrintFooter();
     }
 
+    private void ShowDiscountMessage()
+    {
+        var sale = GetActiveSaleSnapshot();
+        if (sale == null)
+        {
+            SetActiveSale(null);
+            return;
+        }
+
+        var remaining = sale.EndsAtUtc - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero)
+        {
+            SetActiveSale(null);
+            return;
+        }
+
+        var brand = string.IsNullOrWhiteSpace(Config.SaleBrand) ? "Perfect Team" : Config.SaleBrand.Trim();
+        var shopUrl = string.IsNullOrWhiteSpace(Config.SaleShopUrl) ? "https://perfecteam.ru/shop" : Config.SaleShopUrl.Trim();
+        var remainingLabel = FormatSaleRemaining(remaining);
+
+        // Стиль как у типичных CS-реклам скидок: бренд / % / таймер + ссылка
+        Server.PrintToChatAll($" {ChatColors.Gold}⚡ {ChatColors.LightYellow}{brand}{ChatColors.Gold} ⚡{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Default}скидки {ChatColors.LightRed}— {sale.Percent}% {sale.Label}{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Default}до конца {remainingLabel}. Приобрести: {ChatColors.Green}{shopUrl}{ChatColors.Default}");
+    }
+
+    private bool HasActiveSale()
+    {
+        lock (_saleLock)
+        {
+            return _activeSale != null && _activeSale.EndsAtUtc > DateTimeOffset.UtcNow;
+        }
+    }
+
+    private CachedShopSale? GetActiveSaleSnapshot()
+    {
+        lock (_saleLock)
+        {
+            if (_activeSale == null || _activeSale.EndsAtUtc <= DateTimeOffset.UtcNow)
+                return null;
+            return _activeSale;
+        }
+    }
+
+    private void EnsureSaleHttpClient()
+    {
+        _saleHttp ??= new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+    }
+
+    private void RestartSalePolling()
+    {
+        _salePollTimer?.Kill();
+        _salePollTimer = null;
+
+        if (!Config.Discounts)
+        {
+            SetActiveSale(null);
+            return;
+        }
+
+        EnsureSaleHttpClient();
+        RequestSaleRefresh();
+
+        var interval = Math.Clamp(Config.SalePollSeconds, SalePollMinSeconds, SalePollMaxSeconds);
+        _salePollTimer = AddTimer(interval, () =>
+        {
+            if (!Config.Discounts)
+                return;
+            RequestSaleRefresh();
+        }, TimerFlags.REPEAT);
+    }
+
+    private void RequestSaleRefresh()
+    {
+        if (Interlocked.CompareExchange(ref _saleFetchInFlight, 1, 0) != 0)
+            return;
+
+        var url = string.IsNullOrWhiteSpace(Config.SaleApiUrl)
+            ? "https://perfecteam.ru/api/shop/sale"
+            : Config.SaleApiUrl.Trim();
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var http = _saleHttp;
+                if (http == null)
+                    return;
+
+                using var response = await http.GetAsync(url).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                var parsed = ParseBestSale(json);
+
+                Server.NextFrame(() => SetActiveSale(parsed));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[AdvertPlugin] Ошибка опроса скидок: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _saleFetchInFlight, 0);
+            }
+        });
+    }
+
+    private void SetActiveSale(CachedShopSale? sale)
+    {
+        var hadSale = HasActiveSale();
+        lock (_saleLock)
+        {
+            _activeSale = sale;
+        }
+
+        var hasSale = sale != null && sale.EndsAtUtc > DateTimeOffset.UtcNow;
+        if (hadSale != hasSale)
+            RebuildRotation();
+    }
+
+    private static CachedShopSale? ParseBestSale(string json)
+    {
+        var payload = JsonSerializer.Deserialize<ShopSaleApiResponse>(json, JsonOptions);
+        if (payload?.Sales == null || payload.Sales.Count == 0)
+        {
+            // Совместимость: только поле sale (глобальная)
+            if (payload?.Sale != null && TryMakeCachedSale(payload.Sale, "all", out var single))
+                return single;
+            return null;
+        }
+
+        var active = new List<(string Category, ShopSaleDto Dto, DateTimeOffset EndsAt)>();
+        foreach (var (category, dto) in payload.Sales)
+        {
+            if (!IsSaleDtoActive(dto, out var endsAt))
+                continue;
+            active.Add((category, dto, endsAt));
+        }
+
+        if (active.Count == 0)
+            return null;
+
+        // «all» перекрывает категории
+        var allIdx = active.FindIndex(x => x.Category.Equals("all", StringComparison.OrdinalIgnoreCase));
+        if (allIdx >= 0)
+        {
+            var all = active[allIdx];
+            return BuildCachedSale(all.Category, all.Dto.Percent, all.EndsAt, active.Select(a => a.Category));
+        }
+
+        // Приоритет: vip/admin, затем максимальный %
+        var preferred = active
+            .OrderByDescending(x => CategoryPriority(x.Category))
+            .ThenByDescending(x => x.Dto.Percent)
+            .ThenBy(x => x.EndsAt)
+            .First();
+
+        return BuildCachedSale(preferred.Category, preferred.Dto.Percent, preferred.EndsAt, active.Select(a => a.Category));
+    }
+
+    private static bool TryMakeCachedSale(ShopSaleDto dto, string category, out CachedShopSale? sale)
+    {
+        sale = null;
+        if (!IsSaleDtoActive(dto, out var endsAt))
+            return false;
+        sale = BuildCachedSale(category, dto.Percent, endsAt, new[] { category });
+        return true;
+    }
+
+    private static bool IsSaleDtoActive(ShopSaleDto? dto, out DateTimeOffset endsAt)
+    {
+        endsAt = default;
+        if (dto == null || dto.Percent <= 0)
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(dto.EndsAt) &&
+            DateTimeOffset.TryParse(dto.EndsAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out endsAt) &&
+            endsAt > DateTimeOffset.UtcNow)
+        {
+            return true;
+        }
+
+        // Fallback: remainingMs с сервера
+        if (dto.RemainingMs > 0)
+        {
+            endsAt = DateTimeOffset.UtcNow.AddMilliseconds(dto.RemainingMs);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static CachedShopSale BuildCachedSale(
+        string primaryCategory,
+        int percent,
+        DateTimeOffset endsAt,
+        IEnumerable<string> activeCategories)
+    {
+        var cats = activeCategories
+            .Select(c => c.Trim().ToLowerInvariant())
+            .Where(c => !string.IsNullOrEmpty(c))
+            .Distinct()
+            .ToList();
+
+        return new CachedShopSale
+        {
+            Percent = Math.Clamp(percent, 1, 90),
+            EndsAtUtc = endsAt,
+            Label = BuildSaleLabel(primaryCategory, cats)
+        };
+    }
+
+    private static string BuildSaleLabel(string primaryCategory, List<string> activeCategories)
+    {
+        if (activeCategories.Any(c => c == "all") || primaryCategory.Equals("all", StringComparison.OrdinalIgnoreCase))
+            return SaleCategoryLabels["all"];
+
+        var hasVip = activeCategories.Contains("vip");
+        var hasAdmin = activeCategories.Contains("admin");
+        if (hasVip && hasAdmin)
+            return "на привилегии и админки";
+        if (hasVip)
+            return SaleCategoryLabels["vip"];
+        if (hasAdmin)
+            return SaleCategoryLabels["admin"];
+
+        if (SaleCategoryLabels.TryGetValue(primaryCategory, out var label))
+            return label;
+
+        return "в магазине";
+    }
+
+    private static int CategoryPriority(string category) => category.ToLowerInvariant() switch
+    {
+        "vip" => 3,
+        "admin" => 3,
+        "masks" => 2,
+        "bags" => 2,
+        _ => 1
+    };
+
+    private static string FormatSaleRemaining(TimeSpan remaining)
+    {
+        if (remaining < TimeSpan.Zero)
+            remaining = TimeSpan.Zero;
+
+        var days = (int)remaining.TotalDays;
+        var hours = remaining.Hours;
+        var mins = remaining.Minutes;
+
+        if (days > 0)
+            return $"{days} дн. {hours} ч. {mins} мин.";
+        if (hours > 0)
+            return $"{hours} ч. {mins} мин.";
+        if (mins > 0)
+            return $"{mins} мин.";
+        return $"{Math.Max(1, (int)remaining.TotalSeconds)} сек.";
+    }
+
     private void OnKillCommand(CCSPlayerController? player, CommandInfo command)
     {
         if (player is not { IsValid: true } || !player.PawnIsAlive)
@@ -493,5 +792,42 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
             Console.WriteLine($"[AdvertPlugin] Конфиг перезагружен. Активных сообщений: {_rotation.Length}");
         else
             Console.WriteLine($"[AdvertPlugin] {error}");
+    }
+
+    private sealed class CachedShopSale
+    {
+        public int Percent { get; init; }
+        public DateTimeOffset EndsAtUtc { get; init; }
+        public string Label { get; init; } = "в магазине";
+    }
+
+    private sealed class ShopSaleApiResponse
+    {
+        [JsonPropertyName("ok")]
+        public bool Ok { get; set; }
+
+        [JsonPropertyName("sales")]
+        public Dictionary<string, ShopSaleDto>? Sales { get; set; }
+
+        [JsonPropertyName("sale")]
+        public ShopSaleDto? Sale { get; set; }
+    }
+
+    private sealed class ShopSaleDto
+    {
+        [JsonPropertyName("active")]
+        public bool Active { get; set; }
+
+        [JsonPropertyName("percent")]
+        public int Percent { get; set; }
+
+        [JsonPropertyName("endsAt")]
+        public string? EndsAt { get; set; }
+
+        [JsonPropertyName("remainingMs")]
+        public long RemainingMs { get; set; }
+
+        [JsonPropertyName("category")]
+        public string? Category { get; set; }
     }
 }
