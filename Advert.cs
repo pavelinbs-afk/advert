@@ -14,7 +14,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 {
     public override string ModuleName => "Advert";
     public override string ModuleAuthor => "cody & pRfect";
-    public override string ModuleVersion => "1.6.0";
+    public override string ModuleVersion => "1.6.1";
 
     public AdvertConfig Config { get; set; } = new();
 
@@ -36,11 +36,19 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
     private const float SalePollMinSeconds = 30.0f;
     private const float SalePollMaxSeconds = 600.0f;
 
+    /// <summary>Если любая реклама была недавно — пуш скидки откладываем.</summary>
+    private const float DiscountFlashRecentAdvertSeconds = 10.0f;
+
+    /// <summary>Задержка пуша скидки, когда предыдущая реклама была &lt; 10 с назад.</summary>
+    private const float DiscountFlashDelaySeconds = 15.0f;
+
     private CounterStrikeSharp.API.Modules.Timers.Timer? _startupTimer;
     private CounterStrikeSharp.API.Modules.Timers.Timer? _rotationTimer;
     private CounterStrikeSharp.API.Modules.Timers.Timer? _salePollTimer;
+    private CounterStrikeSharp.API.Modules.Timers.Timer? _discountFlashTimer;
     private Action[] _rotation = [];
     private int _messageIndex;
+    private DateTimeOffset _lastAdvertUtc = DateTimeOffset.MinValue;
 
     private AdvertMenuUi _menuUi = null!;
     private AdminMenuBridge _adminMenu = null!;
@@ -122,6 +130,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         _startupTimer?.Kill();
         _rotationTimer?.Kill();
         _salePollTimer?.Kill();
+        CancelDiscountFlash();
         _startupTimer = null;
         _rotationTimer = null;
         _salePollTimer = null;
@@ -335,6 +344,66 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 
         _rotation[_messageIndex]();
         _messageIndex = (_messageIndex + 1) % _rotation.Length;
+        NoteAdvertShown();
+    }
+
+    private void NoteAdvertShown()
+    {
+        _lastAdvertUtc = DateTimeOffset.UtcNow;
+    }
+
+    private void CancelDiscountFlash()
+    {
+        _discountFlashTimer?.Kill();
+        _discountFlashTimer = null;
+    }
+
+    /// <summary>
+    /// Как только скидка появилась в магазине — сразу реклама скидок.
+    /// Если другая реклама была &lt; 10 с назад — ждём 15 с и отправляем.
+    /// </summary>
+    private void ScheduleDiscountFlash()
+    {
+        CancelDiscountFlash();
+
+        if (!Config.Discounts || !HasActiveSale())
+            return;
+
+        var sinceLast = DateTimeOffset.UtcNow - _lastAdvertUtc;
+        var delay = sinceLast.TotalSeconds < DiscountFlashRecentAdvertSeconds
+            ? DiscountFlashDelaySeconds
+            : 0f;
+
+        if (delay <= 0f)
+        {
+            FireDiscountFlash();
+            return;
+        }
+
+        _discountFlashTimer = AddTimer(delay, FireDiscountFlash);
+    }
+
+    private void FireDiscountFlash()
+    {
+        _discountFlashTimer = null;
+
+        if (!Config.Discounts || !HasActiveSale())
+            return;
+
+        if (GetOnlinePlayers() == 0)
+        {
+            // Скидка уже есть, игроков ещё нет — повторим чуть позже.
+            _discountFlashTimer = AddTimer(DiscountFlashDelaySeconds, FireDiscountFlash);
+            return;
+        }
+
+        ShowDiscountMessage();
+        if (!HasActiveSale())
+            return;
+
+        NoteAdvertShown();
+        // Сдвигаем обычную ротацию, чтобы сразу после пуша не прилетело ещё одно сообщение.
+        ScheduleNextMessage();
     }
 
     private void OpenAdvertDevMenu(CCSPlayerController player, bool fromMainMenu = false)
@@ -498,10 +567,12 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         var shopUrl = string.IsNullOrWhiteSpace(Config.SaleShopUrl) ? "https://perfecteam.ru/shop" : Config.SaleShopUrl.Trim();
         var remainingLabel = FormatSaleRemaining(remaining);
 
-        // Стиль как у типичных CS-реклам скидок: бренд / % / таймер + ссылка
-        Server.PrintToChatAll($" {ChatColors.Gold}⚡ {ChatColors.LightYellow}{brand}{ChatColors.Gold} ⚡{ChatColors.Default}");
-        Server.PrintToChatAll($" {ChatColors.Default}скидки {ChatColors.LightRed}— {sale.Percent}% {sale.Label}{ChatColors.Default}");
-        Server.PrintToChatAll($" {ChatColors.Default}до конца {remainingLabel}. Приобрести: {ChatColors.Green}{shopUrl}{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Orange}⚡ {ChatColors.Gold}Perfect Team {ChatColors.Orange}⚡ {ChatColors.LightBlue}Скидки в магазине{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Gold}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Default}На {ChatColors.LightYellow}{brand}{ChatColors.Default} сейчас {ChatColors.LightRed}−{sale.Percent}%{ChatColors.Default} {sale.Label}");
+        Server.PrintToChatAll($" {ChatColors.Grey}Осталось:{ChatColors.Default} {ChatColors.Orange}{remainingLabel}{ChatColors.Default}");
+        Server.PrintToChatAll($" {ChatColors.Yellow}Купить {ChatColors.Grey}→ {ChatColors.Green}{shopUrl}{ChatColors.Default}");
+        PrintFooter();
     }
 
     private bool HasActiveSale()
@@ -534,6 +605,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 
         if (!Config.Discounts)
         {
+            CancelDiscountFlash();
             SetActiveSale(null);
             return;
         }
@@ -596,6 +668,11 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         var hasSale = sale != null && sale.EndsAtUtc > DateTimeOffset.UtcNow;
         if (hadSale != hasSale)
             RebuildRotation();
+
+        if (!hadSale && hasSale)
+            ScheduleDiscountFlash();
+        else if (!hasSale)
+            CancelDiscountFlash();
     }
 
     private static CachedShopSale? ParseBestSale(string json)
@@ -729,12 +806,12 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         var mins = remaining.Minutes;
 
         if (days > 0)
-            return $"{days} дн. {hours} ч. {mins} мин.";
+            return $"{days} дн. {hours} ч. {mins} мин";
         if (hours > 0)
-            return $"{hours} ч. {mins} мин.";
+            return $"{hours} ч. {mins} мин";
         if (mins > 0)
-            return $"{mins} мин.";
-        return $"{Math.Max(1, (int)remaining.TotalSeconds)} сек.";
+            return $"{mins} мин";
+        return $"{Math.Max(1, (int)remaining.TotalSeconds)} сек";
     }
 
     private void OnKillCommand(CCSPlayerController? player, CommandInfo command)
