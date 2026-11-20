@@ -14,7 +14,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 {
     public override string ModuleName => "Advert";
     public override string ModuleAuthor => "cody & pRfect";
-    public override string ModuleVersion => "1.6.1";
+    public override string ModuleVersion => "1.6.2";
 
     public AdvertConfig Config { get; set; } = new();
 
@@ -35,6 +35,8 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 
     private const float SalePollMinSeconds = 30.0f;
     private const float SalePollMaxSeconds = 600.0f;
+    private const float SaleHttpTimeoutMinSeconds = 8.0f;
+    private const float SaleHttpTimeoutMaxSeconds = 60.0f;
 
     /// <summary>Если любая реклама была недавно — пуш скидки откладываем.</summary>
     private const float DiscountFlashRecentAdvertSeconds = 10.0f;
@@ -49,6 +51,8 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
     private Action[] _rotation = [];
     private int _messageIndex;
     private DateTimeOffset _lastAdvertUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastSaleErrorLogUtc = DateTimeOffset.MinValue;
+    private float _saleHttpTimeoutApplied;
 
     private AdvertMenuUi _menuUi = null!;
     private AdminMenuBridge _adminMenu = null!;
@@ -595,7 +599,29 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 
     private void EnsureSaleHttpClient()
     {
-        _saleHttp ??= new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+        var timeoutSec = Math.Clamp(
+            Config.SaleHttpTimeoutSeconds <= 0 ? 25f : Config.SaleHttpTimeoutSeconds,
+            SaleHttpTimeoutMinSeconds,
+            SaleHttpTimeoutMaxSeconds);
+
+        if (_saleHttp != null && Math.Abs(_saleHttpTimeoutApplied - timeoutSec) < 0.01f)
+            return;
+
+        _saleHttp?.Dispose();
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(Math.Min(10, timeoutSec)),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            AutomaticDecompression = System.Net.DecompressionMethods.All
+        };
+
+        _saleHttp = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(timeoutSec)
+        };
+        _saleHttp.DefaultRequestHeaders.UserAgent.ParseAdd($"AdvertPlugin/{ModuleVersion}");
+        _saleHttp.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+        _saleHttpTimeoutApplied = timeoutSec;
     }
 
     private void RestartSalePolling()
@@ -635,6 +661,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         {
             try
             {
+                EnsureSaleHttpClient();
                 var http = _saleHttp;
                 if (http == null)
                     return;
@@ -646,15 +673,36 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 
                 Server.NextFrame(() => SetActiveSale(parsed));
             }
+            catch (TaskCanceledException ex)
+            {
+                // Timeout HttpClient приходит как TaskCanceledException — не спамим каждую минуту.
+                LogSaleErrorThrottled($"таймаут запроса ({_saleHttpTimeoutApplied:0} с): {url}", ex);
+            }
+            catch (HttpRequestException ex)
+            {
+                LogSaleErrorThrottled($"сеть: {ex.Message}", ex);
+            }
             catch (Exception ex)
             {
-                Console.WriteLine($"[AdvertPlugin] Ошибка опроса скидок: {ex.Message}");
+                LogSaleErrorThrottled(ex.Message, ex);
             }
             finally
             {
                 Interlocked.Exchange(ref _saleFetchInFlight, 0);
             }
         });
+    }
+
+    private void LogSaleErrorThrottled(string message, Exception? ex = null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastSaleErrorLogUtc < TimeSpan.FromMinutes(2))
+            return;
+
+        _lastSaleErrorLogUtc = now;
+        Console.WriteLine($"[AdvertPlugin] Ошибка опроса скидок: {message}");
+        if (ex?.InnerException != null)
+            Console.WriteLine($"[AdvertPlugin]   → {ex.InnerException.Message}");
     }
 
     private void SetActiveSale(CachedShopSale? sale)
