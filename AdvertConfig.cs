@@ -42,8 +42,4 @@ public class AdvertConfig : BasePluginConfig
     /// <summary>Как часто опрашивать API скидок (сек).</summary>
     [JsonPropertyName("SalePollSeconds")]
     public float SalePollSeconds { get; set; } = 60f;
-
-    /// <summary>Таймаут HTTP-запроса к API скидок (сек).</summary>
-    [JsonPropertyName("SaleHttpTimeoutSeconds")]
-    public float SaleHttpTimeoutSeconds { get; set; } = 25f;
 }
