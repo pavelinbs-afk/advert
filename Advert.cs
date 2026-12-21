@@ -14,7 +14,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
 {
     public override string ModuleName => "Advert";
     public override string ModuleAuthor => "cody & pRfect";
-    public override string ModuleVersion => "1.6.1";
+    public override string ModuleVersion => "1.6.2";
 
     public AdvertConfig Config { get; set; } = new();
 
@@ -254,6 +254,9 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         if (Config.Moders)
             list.Add(ShowModerMessage);
 
+        if (Config.BrandNick)
+            list.Add(ShowBrandNickMessage);
+
         if (Config.Discounts && HasActiveSale())
             list.Add(ShowDiscountMessage);
 
@@ -417,6 +420,7 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
             ToggleItem("VIP — скины", () => Config.VipSkins, v => Config.VipSkins = v, fromMainMenu),
             ToggleItem("VIP — раунды", () => Config.VipRounds, v => Config.VipRounds = v, fromMainMenu),
             ToggleItem("Набор модераторов", () => Config.Moders, v => Config.Moders = v, fromMainMenu),
+            ToggleItem("Ник Perfecteam x1.5", () => Config.BrandNick, v => Config.BrandNick = v, fromMainMenu),
             ToggleItem("Скидки сайта", () => Config.Discounts, v =>
             {
                 Config.Discounts = v;
@@ -544,6 +548,14 @@ public class AdvertPlugin : BasePlugin, IPluginConfig<AdvertConfig>, IAdvertMenu
         Server.PrintToChatAll($" {ChatColors.Default}Скины без ограничений доступны с привилегии {ChatColors.Blue}Standart{ChatColors.Default}.");
         Server.PrintToChatAll($" {ChatColors.Default}Статус от {ChatColors.Red}35 ₽{ChatColors.Default} — команда {ChatColors.Green}!ws{ChatColors.Default}");
         Server.PrintToChatAll($" {ChatColors.Yellow}Магазин {ChatColors.Grey}→ {ChatColors.Green}perfecteam.ru/shop{ChatColors.Default}");
+        PrintFooter();
+    }
+
+    private void ShowBrandNickMessage()
+    {
+        PrintBanner("Бонус за ник");
+        Server.PrintToChatAll($" {ChatColors.Default}Поставь в ник {ChatColors.Gold}Perfecteam{ChatColors.Default} и будешь получать награды {ChatColors.Green}x1.5{ChatColors.Default}!");
+        Server.PrintToChatAll($" {ChatColors.Grey}Подойдёт и {ChatColors.LightYellow}Perfect Team{ChatColors.Grey}. Бонус к опыту и коинам.{ChatColors.Default}");
         PrintFooter();
     }
 

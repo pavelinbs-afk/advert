@@ -30,6 +30,10 @@ public class AdvertConfig : BasePluginConfig
     [JsonPropertyName("Discounts")]
     public bool Discounts { get; set; } = true;
 
+    /// <summary>Реклама бонуса x1.5 за Perfecteam / Perfect Team в нике.</summary>
+    [JsonPropertyName("BrandNick")]
+    public bool BrandNick { get; set; } = true;
+
     [JsonPropertyName("SaleApiUrl")]
     public string SaleApiUrl { get; set; } = "https://perfecteam.ru/api/shop/sale";
 
